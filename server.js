@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const cors = require('cors');
 const { Client, GatewayIntentBits } = require('discord.js');
+const { createStaticAssets } = require('./static-assets');
 
 // Load local-only settings without overriding values supplied by the host.
 // .env is ignored by Git and is intended for development credentials.
@@ -26,6 +27,7 @@ try {
 }
 
 const app = express();
+const staticAssets = createStaticAssets(__dirname);
 const PORT = process.env.PORT || 3000;
 let httpServerStarted = false;
 const startHttpServer = () => {
@@ -226,24 +228,27 @@ app.use((req, res, next) => {
     }
     if (req.path === '/login.html') {
         clearMaintenanceAccessCookie(res);
-        return res.status(503).sendFile(path.join(__dirname, 'maintenance.html'));
+        return staticAssets.sendHtml(req, res, path.join(__dirname, 'maintenance.html'), 503);
     }
     if (hasMaintenanceAccess(req)) return next();
     if (parseCookies(req.headers.cookie)[MAINTENANCE_COOKIE_NAME]) {
         clearMaintenanceAccessCookie(res);
     }
-    res.status(503).sendFile(path.join(__dirname, 'maintenance.html'));
+    staticAssets.sendHtml(req, res, path.join(__dirname, 'maintenance.html'), 503);
 });
 
 app.get('/privacy', (req, res) => {
-    res.sendFile('privacy.html', { root: __dirname });
+    staticAssets.sendHtml(req, res, path.join(__dirname, 'privacy.html'));
 });
 
 app.get('/delete-account', (req, res) => {
-    res.sendFile('delete-account.html', { root: __dirname });
+    staticAssets.sendHtml(req, res, path.join(__dirname, 'delete-account.html'));
 });
 
-app.use(express.static(__dirname));
+// HTML is revalidated on every load and its JS/CSS URLs carry content hashes,
+// so a deploy reaches browsers without manual version bumps (see static-assets.js).
+app.use(staticAssets.htmlMiddleware);
+app.use(express.static(__dirname, { setHeaders: staticAssets.setStaticHeaders }));
 
 // --- Discord Client Setup ---
 let discordClient = null;
@@ -3316,5 +3321,5 @@ app.post('/api/settings', verifyToken, (req, res) => {
 });
 
 app.use((req, res) => {
-    res.sendFile(path.join(__dirname, 'login.html'));
+    staticAssets.sendHtml(req, res, path.join(__dirname, 'login.html'));
 });
