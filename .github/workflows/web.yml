@@ -1,0 +1,146 @@
+name: Web CI/CD
+
+# Static web release for hanul-on.site (nginx serves /var/www/hanulon-web/current).
+# The legacy hanulbear.online deployment stays in deploy.yml until it is retired.
+# Setup and recovery: ops/web-deployment.md
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Check production access or deploy main
+        type: choice
+        options: [check, deploy]
+        default: check
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify and build web
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Syntax check
+        run: |
+          set -euo pipefail
+          git ls-files -z -- '*.js' | xargs -0 -n1 node --check
+      - run: npm run test:api-contracts
+      - run: npm run test:api-config
+      - run: npm run test:privacy
+      - run: npm run test:distributions-ui
+      - run: npm run test:member-deputy
+      - run: npm run test:collection-migration
+      - run: npm run test:web-build
+      - name: Check deployment scripts
+        run: |
+          bash -n ops/deploy-web.sh
+          bash -n ops/deploy-web-ssh.sh
+          shellcheck ops/deploy-web.sh ops/deploy-web-ssh.sh
+      - name: Build release
+        run: node scripts/build-web.js --out build/web --archive web-release.tgz
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: web-release
+          path: web-release.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy hanul-on.site
+    needs: verify
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.operation == 'check') ||
+       vars.PRODUCTION_DEPLOY_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: web-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        if: inputs.operation != 'check'
+        with:
+          name: web-release
+      - name: Read deployment target
+        id: target
+        env:
+          DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
+        run: |
+          set -euo pipefail
+          role=$(jq -er '.role | select(test("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$"))' <<< "$DEPLOY_TARGET")
+          printf 'role=%s\n' "$role" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-region: ap-northeast-2
+          role-to-assume: ${{ steps.target.outputs.role }}
+      - name: Connect through the EC2 Instance Connect Endpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
+          OPERATION: ${{ inputs.operation || 'deploy' }}
+        run: |
+          set -euo pipefail
+          if [[ "$OPERATION" == deploy ]]; then
+            main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+            if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+              echo "A newer commit is on main. Skipping this release."
+              exit 0
+            fi
+          fi
+
+          EICE_ID=$(jq -er '.endpoint' <<< "$DEPLOY_TARGET")
+          EICE_DNS=$(jq -er '.endpointDns' <<< "$DEPLOY_TARGET")
+          TARGET_IP=$(jq -er '.privateIp' <<< "$DEPLOY_TARGET")
+          export EICE_ID EICE_DNS TARGET_IP
+          instance=$(jq -er '.instance' <<< "$DEPLOY_TARGET")
+          host_key=$(jq -er '.hostKey | select(test("^ssh-ed25519 [A-Za-z0-9+/=]+$"))' <<< "$DEPLOY_TARGET")
+
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf 'hanulon-web-prod %s\n' "$host_key" > "$ssh_dir/known_hosts"
+          ssh-keygen -qt ed25519 -N '' -f "$ssh_dir/key"
+          cat > "$ssh_dir/proxy" <<'PROXY'
+          exec aws ec2-instance-connect open-tunnel \
+            --instance-connect-endpoint-id "$EICE_ID" --instance-connect-endpoint-dns-name "$EICE_DNS" \
+            --private-ip-address "$TARGET_IP" --remote-port 22 --max-tunnel-duration 900
+          PROXY
+          aws ec2-instance-connect send-ssh-public-key --instance-id "$instance" \
+            --instance-os-user hanulon-web-deploy --ssh-public-key "file://$ssh_dir/key.pub" --query Success --output text |
+            grep -Fx True
+
+          ssh_options=(
+            -F /dev/null -T -i "$ssh_dir/key"
+            -o "ProxyCommand=bash $ssh_dir/proxy" -o HostKeyAlias=hanulon-web-prod
+            -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+            -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null
+            -o "UserKnownHostsFile=$ssh_dir/known_hosts"
+          )
+          if [[ "$OPERATION" == check ]]; then
+            ssh "${ssh_options[@]}" hanulon-web-deploy@hanulon-web-prod check < /dev/null
+          else
+            # The commit SHA is meant to expand here, on the runner.
+            # shellcheck disable=SC2029
+            ssh "${ssh_options[@]}" hanulon-web-deploy@hanulon-web-prod "deploy $GITHUB_SHA" < web-release.tgz
+          fi

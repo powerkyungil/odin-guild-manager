@@ -1234,10 +1234,9 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
 
-    const isPrivileged = myRole === 'MASTER' || myRole === 'ADMIN' || myRole === '길드장' || myRole === '운영진' ||
-      (localStorage.getItem('username') === 'master') || (sessionStorage.getItem('username') === 'master');
-
-    if (isPrivileged) {
+    // Same rule as the API (participation targets and 길던 writes are MASTER·ADMIN
+    // only); legacy Korean role names and the 'master' username no longer apply.
+    if (canManageSchedule && !isDeputyAccount) {
       const adminWrapper = document.createElement('div');
       adminWrapper.className = 'accordion-item';
 
@@ -1502,8 +1501,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
       updateParticipationSummary();
 
-      // --- 길던 요일·시각 설정 (MASTER·ADMIN) ---
-      if (canManageSchedule && !isDeputyAccount) {
+      // --- 길던 요일·시각 설정 (MASTER·ADMIN; checked by the enclosing if) ---
+      {
         const GUILD_DUNGEON_URL = '/api/v1/guild/fixed-schedules/guild-dungeon';
         const DAY_LABELS = ['월', '화', '수', '목', '금', '토', '일']; // dayOfWeek 1..7
 

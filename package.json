@@ -6,7 +6,9 @@
     "test:distributions-ui": "node scripts/test-distributions-ui.js",
     "test:api-config": "node scripts/test-api-config.js",
     "test:api-contracts": "node scripts/test-api-contracts.js",
-    "test:member-deputy": "node scripts/test-member-deputy.js"
+    "test:member-deputy": "node scripts/test-member-deputy.js",
+    "build:web": "node scripts/build-web.js",
+    "test:web-build": "node scripts/test-web-build.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
