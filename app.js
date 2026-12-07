@@ -882,6 +882,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let BOSS_DATA = [];
   let FIXED_EVENTS = [];
+  let reopenGuildDungeonSettings = false;
+  let layoutListenersBound = false;
 
 
   let participationTargetIds = new Set();
@@ -998,7 +1000,11 @@ document.addEventListener('DOMContentLoaded', () => {
               region: cb.region,
               boss: cb.boss,
               timeStr: cb.timeStr,
-              days: cb.days ? cb.days.split(',') : ['월', '화', '수', '목', '금', '토', '일']
+              days: cb.days ? cb.days.split(',') : ['월', '화', '수', '목', '금', '토', '일'],
+              // Set only for rules that change over time (길던). Occurrences
+              // before this moment followed an older rule, so never build them
+              // from the current days/time.
+              effectiveAt: Number.isFinite(Number(cb.effectiveAt)) && cb.effectiveAt !== null ? Number(cb.effectiveAt) : null
             });
           }
         });
@@ -1496,9 +1502,157 @@ document.addEventListener('DOMContentLoaded', () => {
 
       updateParticipationSummary();
 
+      // --- 길던 요일·시각 설정 (MASTER·ADMIN) ---
+      if (canManageSchedule && !isDeputyAccount) {
+        const GUILD_DUNGEON_URL = '/api/v1/guild/fixed-schedules/guild-dungeon';
+        const DAY_LABELS = ['월', '화', '수', '목', '금', '토', '일']; // dayOfWeek 1..7
 
+        const dungeonWrapper = document.createElement('div');
+        dungeonWrapper.className = 'accordion-item';
+        const dungeonHeader = document.createElement('button');
+        dungeonHeader.type = 'button';
+        dungeonHeader.className = 'accordion-header 본섭';
+        dungeonHeader.innerHTML = `
+          <span>
+            <span class="tag" style="background: rgba(242, 183, 5, 0.22); color: var(--primary-color);">[관리]</span> 길던 요일·시각
+            <span class="participation-header-count" id="guild-dungeon-header-summary">불러오는 중</span>
+          </span>
+          <svg class="accordion-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2">
+            <path d="M6 9l6 6 6-6" />
+          </svg>
+        `;
+        const dungeonContent = document.createElement('div');
+        dungeonContent.className = 'accordion-content';
+        dungeonContent.innerHTML = `
+          <div class="accordion-body">
+            <p style="margin: 0 0 12px; color: var(--text-muted); font-size: 12px; line-height: 1.5;">
+              길던은 주 1회입니다. 저장하면 저장 시점 이후 회차부터 새 요일·시각이 적용되고, 지난 투표 기록은 그대로 남습니다.
+            </p>
+            <div class="form-row" style="gap: 8px;">
+              <label for="guild-dungeon-day" style="width: auto; margin: 0; min-width: 40px;">요일</label>
+              <select id="guild-dungeon-day" style="flex: 1; min-width: 0;">
+                ${DAY_LABELS.map((label, index) => `<option value="${index + 1}">${label}요일</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-row" style="gap: 8px;">
+              <label for="guild-dungeon-time" style="width: auto; margin: 0; min-width: 40px;">시각</label>
+              <input id="guild-dungeon-time" type="time" step="1" required style="flex: 1; min-width: 0;" />
+            </div>
+            <p id="guild-dungeon-status" role="status" aria-live="polite" style="margin: 8px 0; font-size: 12px; color: var(--text-muted);"></p>
+            <button id="guild-dungeon-save-btn" class="secondary-btn" type="button" disabled>저장</button>
+          </div>
+        `;
+        dungeonHeader.addEventListener('click', () => {
+          const isActive = dungeonHeader.classList.toggle('active');
+          dungeonContent.classList.toggle('open', isActive);
+        });
+        dungeonWrapper.append(dungeonHeader, dungeonContent);
+        formContainer.appendChild(dungeonWrapper);
+        if (reopenGuildDungeonSettings) {
+          dungeonHeader.classList.add('active');
+          dungeonContent.classList.add('open');
+          reopenGuildDungeonSettings = false;
+        }
 
+        const daySelect = dungeonContent.querySelector('#guild-dungeon-day');
+        const timeInput = dungeonContent.querySelector('#guild-dungeon-time');
+        const statusText = dungeonContent.querySelector('#guild-dungeon-status');
+        const saveButton = dungeonContent.querySelector('#guild-dungeon-save-btn');
+        const headerSummary = dungeonHeader.querySelector('#guild-dungeon-header-summary');
+
+        const formatEffectiveAt = (ms) => new Intl.DateTimeFormat('ko-KR', {
+          timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short',
+          hour: '2-digit', minute: '2-digit', hour12: false
+        }).format(new Date(ms));
+        const normalizeTime = (value) => {
+          const match = String(value || '').match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+          return match ? `${match[1]}:${match[2]}:${match[3] || '00'}` : null;
+        };
+        const showSetting = (setting) => {
+          if (!setting) {
+            headerSummary.textContent = '미설정';
+            statusText.textContent = '아직 설정하지 않았습니다. 설정 전에는 길던이 일정에 표시되지 않습니다.';
+            return;
+          }
+          daySelect.value = String(setting.dayOfWeek);
+          timeInput.value = setting.timeText;
+          headerSummary.textContent = `${DAY_LABELS[setting.dayOfWeek - 1]} ${setting.timeText.slice(0, 5)}`;
+          statusText.textContent = Number.isFinite(setting.effectiveAt)
+            ? `현재 설정: 매주 ${DAY_LABELS[setting.dayOfWeek - 1]}요일 ${setting.timeText} (${formatEffectiveAt(setting.effectiveAt)} 이후 회차부터 적용)`
+            : `현재 설정: 매주 ${DAY_LABELS[setting.dayOfWeek - 1]}요일 ${setting.timeText}`;
+        };
+        const updateSaveState = () => {
+          saveButton.disabled = !normalizeTime(timeInput.value);
+        };
+
+        (async () => {
+          try {
+            const res = await fetch(GUILD_DUNGEON_URL, { headers: { 'Authorization': `Bearer ${token}` } });
+            if (res.status === 401) return handleAuthError();
+            const data = await res.json().catch(() => null);
+            if (!res.ok) throw new Error(data?.error || '길던 설정을 불러오지 못했습니다.');
+            showSetting(data);
+          } catch (e) {
+            console.error('Failed to load guild dungeon setting', e);
+            headerSummary.textContent = '불러오기 실패';
+            statusText.textContent = `${e.message} 새로고침 후 다시 시도해 주세요.`;
+          } finally {
+            updateSaveState();
+          }
+        })();
+
+        timeInput.addEventListener('input', updateSaveState);
+        timeInput.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter') return;
+          // Keep the page-wide Enter handler from recalculating schedules.
+          e.preventDefault();
+          e.stopPropagation();
+          if (!saveButton.disabled) saveButton.click();
+        });
+        saveButton.addEventListener('click', async () => {
+          const timeText = normalizeTime(timeInput.value);
+          if (!timeText) {
+            statusText.textContent = '시각을 입력해 주세요.';
+            return;
+          }
+          const dayOfWeek = Number(daySelect.value);
+          const originalLabel = saveButton.textContent;
+          saveButton.disabled = true;
+          saveButton.textContent = '저장 중…';
+          try {
+            const res = await fetch(GUILD_DUNGEON_URL, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+              body: JSON.stringify({ dayOfWeek, timeText })
+            });
+            if (res.status === 401) return handleAuthError();
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.error || '길던 설정 저장에 실패했습니다.');
+            showSetting(data);
+            showToast(`길던을 매주 ${DAY_LABELS[dayOfWeek - 1]}요일 ${timeText}로 저장했습니다.`);
+            // The boss list now carries the new 길던 rule; reload it and the
+            // schedules, then rebuild the forms so the participation list
+            // includes 길던 as well.
+            reopenGuildDungeonSettings = true;
+            await fetchCustomBosses();
+            await fetchSchedules();
+            renderForms();
+          } catch (e) {
+            console.error('Failed to save guild dungeon setting', e);
+            statusText.textContent = e.message || '길던 설정 저장에 실패했습니다.';
+            alert(e.message || '길던 설정 저장에 실패했습니다.');
+          } finally {
+            saveButton.textContent = originalLabel;
+            updateSaveState();
+          }
+        });
+      }
     }
+
+    // renderForms runs again after the 길던 setting is saved; register the
+    // layout-wide listeners only once so Enter does not submit twice.
+    if (layoutListenersBound) return;
+    layoutListenersBound = true;
 
     layout.addEventListener('input', (e) => {
       if (e.target.tagName === 'INPUT') {
@@ -1593,6 +1747,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Only add if it's in the future or within the last 30 mins
         if (spawnTime < nowMs - 30 * 60 * 1000) return;
+        if (ev.effectiveAt !== null && ev.effectiveAt !== undefined && spawnTime < ev.effectiveAt) return;
 
         const existingIdx = schedules.findIndex(x => x.type === '고정' && x.boss === ev.boss && x.region === ev.region && x.spawnTime === spawnTime);
         if (existingIdx === -1) {
