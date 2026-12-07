@@ -143,11 +143,15 @@
         const time = boss.timeText || boss.timeStr;
         if (!time || !days.map(day => day.trim()).includes(label)) return;
         const [h, m, s] = time.split(':').map(Number);
+        const spawnTime = seoulTimestamp(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), h, m || 0, s || 0);
+        // 길던 carries effectiveAt: earlier occurrences followed an older rule.
+        const effectiveAt = boss.effectiveAt === null || boss.effectiveAt === undefined ? null : Number(boss.effectiveAt);
+        if (Number.isFinite(effectiveAt) && spawnTime < effectiveAt) return;
         events.push({
           boss: boss.boss,
           type: '고정',
           region: boss.region,
-          spawnTime: seoulTimestamp(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), h, m || 0, s || 0)
+          spawnTime
         });
       });
     }
