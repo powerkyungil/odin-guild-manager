@@ -13,3 +13,5 @@ parse_collections.js
 .gemini/
 .DS_Store
 .idea/
+build/
+web-release.tgz
