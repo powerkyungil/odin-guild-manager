@@ -389,6 +389,49 @@ document.addEventListener('DOMContentLoaded', () => {
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#039;');
 
+  // --- Invasion servers ---
+  // Votes on invasion server 2~5 carry the type segment 침공#<slot> in their
+  // voteKey; server 1 keeps 침공. Names come from the vote itself or, for
+  // stats rows without them, from the guild's server list.
+  const INVASION_TYPE = '침공';
+  let invasionServers = [];
+
+  const loadInvasionServers = async (requestToken = getVoteToken()) => {
+    try {
+      const res = await fetch('/api/v1/invasion-servers', { headers: voteAuthHeaders(false, requestToken) });
+      if (!res.ok) return; // An API without this feature: keep plain 침공 labels.
+      const data = await res.json();
+      invasionServers = (Array.isArray(data) ? data : [])
+        .map(server => ({ slot: Number(server.slot), name: String(server.name || '') }))
+        .filter(server => Number.isInteger(server.slot) && server.slot >= 1);
+    } catch (e) {
+      console.warn('Failed to load invasion servers', e);
+    }
+  };
+
+  const getInvasionServerSlot = (item) => {
+    const slot = Number(item?.invasionServer);
+    if (Number.isInteger(slot) && slot >= 1) return slot;
+    const typeSegment = String(item?.voteKey || '').split('|')[0];
+    const keyMatch = /^침공#([1-9]\d*)$/.exec(typeSegment);
+    if (keyMatch) return Number(keyMatch[1]);
+    return item?.type === INVASION_TYPE && typeSegment === INVASION_TYPE ? 1 : null;
+  };
+
+  // The server name ("강글") for invasion votes, the plain type otherwise. A single server
+  // still named 침공1 adds nothing, so it stays "침공".
+  const voteTypeLabel = (item) => {
+    const type = String(item?.type || '');
+    if (type !== INVASION_TYPE) return type;
+    const slot = getInvasionServerSlot(item);
+    if (slot === null) return type;
+    const name = item.invasionServerName
+      || invasionServers.find(server => server.slot === slot)?.name
+      || `${INVASION_TYPE}${slot}`;
+    if (invasionServers.length <= 1 && slot === 1 && name === `${INVASION_TYPE}1`) return type;
+    return name;
+  };
+
   const getRateBossKey = (boss) => String(boss?.voteKey || boss?.vote_key || '').trim();
 
   const normalizeRateBoss = (boss) => {
@@ -399,6 +442,7 @@ document.addEventListener('DOMContentLoaded', () => {
       boss: String(boss.boss || '이름 없는 보스'),
       spawnTime: Number(boss.spawnTime),
       type: String(boss.type || ''),
+      typeLabel: voteTypeLabel({ ...boss, voteKey }),
       region: String(boss.region || ''),
       isBlessed: !!boss.isBlessed
     };
@@ -552,7 +596,7 @@ document.addEventListener('DOMContentLoaded', () => {
         rateBossSelectorList.innerHTML = rateAvailableBosses.map(boss => {
           const meta = [
             formatRateBossDate(boss.spawnTime),
-            boss.type,
+            boss.typeLabel || boss.type,
             shouldShowRegion(boss.region) ? boss.region : ''
           ].filter(Boolean).join(' · ');
           return `
@@ -620,7 +664,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const openParticipantModal = (vote) => {
     const participants = vote.participants || [];
-    modalTitle.textContent = `${vote.boss} 참여자`;
+    const typeLabel = voteTypeLabel(vote);
+    modalTitle.textContent = typeLabel !== vote.type ? `${vote.boss} (${typeLabel}) 참여자` : `${vote.boss} 참여자`;
     modalSub.textContent = `${formatDateLabel(vote.spawnTime)} · 총 ${participants.length}명`;
     modalList.innerHTML = participants.length
       ? participants.map(p => `<div class="participant-row"><strong>${escapeHtml(participantTargetLabel(p))}</strong><span>${escapeHtml(participantActorLabel(p))}</span></div>`).join('')
@@ -727,7 +772,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="vote-date">${formatDateLabel(vote.spawnTime)}</div>
             <div class="vote-boss">
               <strong>${escapeHtml(vote.boss)}</strong>
-              <span class="vote-pill">${escapeHtml(vote.type)}</span>
+              <span class="vote-pill">${escapeHtml(voteTypeLabel(vote))}</span>
               ${shouldShowRegion(vote.region) ? `<span class="vote-pill">${escapeHtml(vote.region)}</span>` : ''}
               ${vote.isBlessed ? '<span class="bless-badge">축 보스</span>' : ''}
             </div>
@@ -755,7 +800,7 @@ document.addEventListener('DOMContentLoaded', () => {
               <div class="stats-boss-title">
                 <span>${formatTime(boss.spawnTime)}</span>
                 <span>${escapeHtml(boss.boss)}</span>
-                ${boss.type ? `<span class="vote-pill">${escapeHtml(boss.type)}</span>` : ''}
+                ${boss.type ? `<span class="vote-pill">${escapeHtml(voteTypeLabel(boss))}</span>` : ''}
                 ${shouldShowRegion(boss.region) ? `<span class="vote-pill">${escapeHtml(boss.region)}</span>` : ''}
                 ${boss.isBlessed ? '<span class="bless-badge">축 보스</span>' : ''}
               </div>
@@ -1075,9 +1120,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!keepListVisible) {
       voteList.innerHTML = '<div class="empty-votes">투표 보스를 불러오는 중입니다.</div>';
     }
-    const res = await fetch(`/api/v1/boss-votes?characterKey=${encodeURIComponent(requestedTarget)}`, {
-      headers: voteAuthHeaders(false, requestToken)
-    });
+    const [res] = await Promise.all([
+      fetch(`/api/v1/boss-votes?characterKey=${encodeURIComponent(requestedTarget)}`, {
+        headers: voteAuthHeaders(false, requestToken)
+      }),
+      // Renames and deletions by an admin show up on the next reload.
+      loadInvasionServers(requestToken)
+    ]);
 
     if (requestGeneration !== voteFetchGeneration || requestedTarget !== voteTargetCharacterKey || requestToken !== getVoteToken()) return;
     if (res.status === 401) return handleVoteAuthError(requestWasMemberDeputy, requestToken);

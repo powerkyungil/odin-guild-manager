@@ -381,8 +381,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const label = document.createElement('label');
     label.textContent = '등록 대상';
     const targetSelect = document.createElement('select');
+    // Each invasion server is its own target (value "침공:<slot>") once there
+    // are two or more; with one server the request omits invasionServer.
+    const invasionTargetOptions = hasMultipleInvasionServers()
+      ? invasionServers.map(server => [`${INVASION_TYPE}:${server.slot}`, server.name])
+      : [[INVASION_TYPE, INVASION_TYPE]];
     const targetOptions = hasTargetSelectableBoss
-      ? [['본섭', '본섭'], ['침공', '침공']]
+      ? [['본섭', '본섭'], ...invasionTargetOptions]
       : [['본섭', '공통 · 던전 자동 등록']];
     targetOptions.forEach(([value, text]) => {
       const option = document.createElement('option');
@@ -401,22 +406,26 @@ document.addEventListener('DOMContentLoaded', () => {
     registration.appendChild(controls);
 
     registerButton.addEventListener('click', async () => {
-      const targetType = targetSelect.value;
+      const [targetType, targetSlotText] = targetSelect.value.split(':');
+      const targetSlot = targetSlotText ? Number(targetSlotText) : null;
+      const targetLabel = targetSelect.selectedOptions[0]?.textContent || targetType;
       const scheduleByBoss = new Map();
       candidates.forEach(candidate => {
         const definition = customBossesList.find(item => item.type === '공통' && item.boss === candidate.boss)
           || customBossesList.find(item => item.type === targetType && item.boss === candidate.boss);
         if (!definition) return;
-        scheduleByBoss.set(`${definition.type}/${definition.region}/${definition.boss}`, {
+        const invasionServer = definition.type === INVASION_TYPE && targetSlot ? targetSlot : null;
+        scheduleByBoss.set(`${definition.type}/${definition.region}/${definition.boss}/${invasionServer ?? ''}`, {
           type: definition.type,
           region: definition.region,
           boss: definition.boss,
+          ...(invasionServer ? { invasionServer } : {}),
           spawnTime: candidate.spawnTime
         });
       });
       const schedules = [...scheduleByBoss.values()];
       if (schedules.length === 0) {
-        screenshotStatus.textContent = `${targetType} 목록에서 등록할 보스를 찾지 못했습니다.`;
+        screenshotStatus.textContent = `${targetLabel} 목록에서 등록할 보스를 찾지 못했습니다.`;
         return;
       }
 
@@ -426,7 +435,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const saved = await uploadSchedules(schedules);
       if (saved) {
         registerButton.textContent = '등록 완료';
-        screenshotStatus.textContent = `${targetType} 보스 스케줄 ${schedules.length}건을 등록했습니다.`;
+        screenshotStatus.textContent = `${targetLabel} 보스 스케줄 ${schedules.length}건을 등록했습니다.`;
       } else {
         registerButton.disabled = false;
         registerButton.textContent = originalText;
@@ -613,9 +622,53 @@ document.addEventListener('DOMContentLoaded', () => {
   let allSchedulesCache = [];
   const selectedRenderTypes = new Set(['공통', '본섭', '침공', '고정']);
 
+  // Hidden slots rather than shown slots, so a newly added server is visible.
+  const hiddenInvasionSlots = new Set();
+
   const applyRenderFilters = (schedules) => {
     if (!Array.isArray(schedules)) return [];
-    return schedules.filter(item => selectedRenderTypes.has(item.type));
+    return schedules.filter(item => selectedRenderTypes.has(item.type)
+      && !(isInvasionItem(item) && hiddenInvasionSlots.has(getInvasionServerSlot(item))));
+  };
+
+  // Per-server chips appear next to the 침공 chip only while 2+ servers exist.
+  const renderInvasionServerFilters = () => {
+    const filterGroup = document.getElementById('render-filters');
+    if (!filterGroup) return;
+    filterGroup.querySelectorAll('.invasion-server-filter').forEach(chip => chip.remove());
+    if (!hasMultipleInvasionServers()) {
+      hiddenInvasionSlots.clear();
+      return;
+    }
+    const knownSlots = new Set(invasionServers.map(server => server.slot));
+    Array.from(hiddenInvasionSlots).forEach(slot => { if (!knownSlots.has(slot)) hiddenInvasionSlots.delete(slot); });
+    const anchor = filterGroup.querySelector('.render-filter-chk[value="침공"]')?.closest('.filter-chip');
+    let insertAfter = anchor;
+    invasionServers.forEach(server => {
+      const chip = document.createElement('label');
+      chip.className = 'filter-chip invasion-server-filter';
+      chip.title = `침공 서버 ${server.slot}번`;
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = !hiddenInvasionSlots.has(server.slot);
+      input.dataset.invasionServer = String(server.slot);
+      const name = document.createElement('span');
+      name.textContent = server.name;
+      const count = document.createElement('b');
+      count.className = 'filter-count';
+      count.dataset.countForInvasionServer = String(server.slot);
+      count.textContent = '0';
+      chip.append(input, name, count);
+      input.addEventListener('change', () => {
+        if (input.checked) hiddenInvasionSlots.delete(server.slot);
+        else hiddenInvasionSlots.add(server.slot);
+        lastScheduleHash = '';
+        rerenderFromCache();
+      });
+      if (insertAfter) insertAfter.after(chip);
+      else filterGroup.appendChild(chip);
+      insertAfter = chip;
+    });
   };
 
   const syncRenderFilterCheckboxes = () => {
@@ -792,7 +845,9 @@ document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.row-remaining').forEach(el => {
       const row = el.closest('.schedule-row');
       const bossName = row ? row.dataset.bossName : null;
-      const bossType = row ? row.dataset.bossType : null;
+      // Read the server name as the type ("강글 파르바 5분 전") when it is shown.
+      const bossType = row ? (row.dataset.invasionServerName || row.dataset.bossType) : null;
+      const voiceServer = row?.dataset.invasionServer || '';
       const spawnTime = parseInt(el.dataset.spawnTime);
       const diff = spawnTime - nowMs;
 
@@ -809,7 +864,7 @@ document.addEventListener('DOMContentLoaded', () => {
             // VERY STRICT: Only trigger if we are within 2 seconds of the exact target
             // For example, trigger between 300s and 298s.
             if (totalSecs <= t.s && totalSecs > t.s - 3) {
-              const voiceKey = `${bossName}_${el.dataset.spawnTime}_${t.m}min_v6`; // Key change to force re-play after fix
+              const voiceKey = `${bossName}_${voiceServer}_${el.dataset.spawnTime}_${t.m}min_v6`; // Key change to force re-play after fix
               if (!playedVoiceKeys.has(voiceKey)) {
                 const typeLabel = bossType ? `${bossType} ` : '';
                 const message = t.m === 0 ? `${typeLabel}${bossName} 타임입니다.` : `${typeLabel}${bossName} ${t.m}분 전입니다.`;
@@ -890,8 +945,97 @@ document.addEventListener('DOMContentLoaded', () => {
   let participantsMap = {};
   let participationClosedKeys = new Set();
 
-  const getParticipationVoteKey = (item) =>
-    `${item.type}|${item.region}|${item.boss}|${item.spawnTime}`;
+  // --- Invasion servers ---
+  // A guild runs 1~5 invasion servers. Schedules and votes are tied to the
+  // slot number, so a rename keeps every record. Slot 1 always exists.
+  const INVASION_TYPE = '침공';
+  const MAX_INVASION_SERVERS = 5;
+  let invasionServers = [];
+  let reopenInvasionServerSettings = false;
+
+  const isInvasionItem = (item) => item?.type === INVASION_TYPE;
+  const getInvasionServerSlot = (item) => {
+    if (!isInvasionItem(item)) return null;
+    const slot = Number(item.invasionServer);
+    return Number.isInteger(slot) && slot >= 1 ? slot : 1;
+  };
+  // A deleted server comes back with a null name; show its number instead.
+  const getInvasionServerName = (slot, fallbackName = null) =>
+    fallbackName
+      || invasionServers.find(server => server.slot === slot)?.name
+      || `${INVASION_TYPE}${slot}`;
+  const getInvasionServerLabel = (item) => {
+    const slot = getInvasionServerSlot(item);
+    return slot === null ? '' : getInvasionServerName(slot, item.invasionServerName);
+  };
+  // With a single server still named 침공1 the label adds nothing.
+  const shouldShowInvasionServerLabel = (item) => {
+    const slot = getInvasionServerSlot(item);
+    if (slot === null) return false;
+    return invasionServers.length > 1 || slot !== 1
+      || getInvasionServerLabel(item) !== `${INVASION_TYPE}1`;
+  };
+  const hasMultipleInvasionServers = () => invasionServers.length > 1;
+  // Adds invasionServer to a request body only for invasion bosses.
+  const withInvasionServer = (body, item) => {
+    const slot = getInvasionServerSlot(item);
+    return slot === null ? body : { ...body, invasionServer: slot };
+  };
+
+  const describeBoss = (item) =>
+    shouldShowInvasionServerLabel(item) ? `[${getInvasionServerLabel(item)}] ${item.boss}` : item.boss;
+
+  const fetchInvasionServers = async () => {
+    try {
+      const res = await fetch('/api/v1/invasion-servers', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.status === 401) return handleAuthError();
+      if (!res.ok) {
+        // An API without this feature answers 404; behave as a single server.
+        invasionServers = [];
+        return;
+      }
+      const data = await res.json();
+      invasionServers = (Array.isArray(data) ? data : [])
+        .map(server => ({ slot: Number(server.slot), name: String(server.name || '') }))
+        .filter(server => Number.isInteger(server.slot) && server.slot >= 1)
+        .sort((a, b) => a.slot - b.slot);
+    } catch (e) {
+      console.error('Failed to fetch invasion servers', e);
+    }
+  };
+
+  const INVASION_SERVER_ERROR_MESSAGES = {
+    INVASION_SERVER_LIMIT: `침공 서버는 최대 ${MAX_INVASION_SERVERS}개까지 만들 수 있습니다.`,
+    INVASION_SERVER_NAME_DUPLICATED: '같은 이름의 침공 서버가 이미 있습니다.',
+    INVASION_SERVER_NAME_INVALID: "서버 이름은 앞뒤 공백을 뺀 1~20자로, '|' 없이 입력해 주세요.",
+    INVASION_SERVER_DEFAULT_REQUIRED: '1번 침공 서버는 삭제할 수 없습니다. 이름만 바꿀 수 있습니다.',
+    INVASION_SERVER_NOT_FOUND: '해당 침공 서버가 없습니다. 다른 운영진이 삭제했을 수 있어 목록을 다시 불러옵니다.',
+    INVASION_SERVER_NOT_ALLOWED: '침공 보스에만 서버를 지정할 수 있습니다.',
+    FORBIDDEN: '침공 서버는 길드장과 운영진만 변경할 수 있습니다.'
+  };
+  const getInvasionServerErrorMessage = (data, fallback = '침공 서버를 변경하지 못했습니다.') =>
+    INVASION_SERVER_ERROR_MESSAGES[data?.errorCode] || data?.error || fallback;
+
+  // A rename or delete changes card labels, form selectors and the current
+  // schedules (a deleted server loses them), so reload all of it.
+  const reloadAfterInvasionServerChange = async () => {
+    reopenInvasionServerSettings = true;
+    await fetchInvasionServers();
+    renderInvasionServerFilters();
+    lastScheduleHash = '';
+    await fetchSchedules();
+    if (!isDeputyAccount) renderForms();
+  };
+
+  // Same rule as the API: slots 2~5 use 침공#<slot> as the vote type segment,
+  // slot 1 and other bosses keep the original type|region|boss|spawnTime key.
+  const getParticipationVoteKey = (item) => {
+    const slot = getInvasionServerSlot(item);
+    const typeSegment = slot !== null && slot >= 2 ? `${INVASION_TYPE}#${slot}` : item.type;
+    return `${typeSegment}|${item.region}|${item.boss}|${item.spawnTime}`;
+  };
 
   const STORAGE_KEY_INPUTS = 'odin_boss_inputs_v7';
 
@@ -920,6 +1064,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const baseInput = form.querySelector('.base-time-input');
       if (baseInput) subState.baseTime = baseInput.value;
+      const serverSelect = form.querySelector('.invasion-server-select');
+      if (serverSelect) subState.invasionServer = Number(serverSelect.value);
 
       form.querySelectorAll('.boss-input').forEach(bInput => {
         subState.bosses[bInput.dataset.bossName] = bInput.value;
@@ -1045,12 +1191,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const fixedAndShared = [...data];
       injectFixedEventsInto(fixedAndShared);
-      fixedAndShared.sort((a, b) => a.spawnTime - b.spawnTime);
+      // Same boss on several invasion servers may share a time; keep server order.
+      fixedAndShared.sort((a, b) => a.spawnTime - b.spawnTime
+        || String(a.boss).localeCompare(String(b.boss), 'ko')
+        || (getInvasionServerSlot(a) ?? 0) - (getInvasionServerSlot(b) ?? 0));
       allSchedulesCache = fixedAndShared;
 
       // Memory Optimization: Only render if data has changed
       // We use a simple JSON hash to detect deep changes in schedules or participation
-      const currentHash = JSON.stringify(fixedAndShared) + JSON.stringify(participantsMap) + JSON.stringify(Array.from(participationTargetIds).sort((a, b) => a - b)) + JSON.stringify(Array.from(participationClosedKeys).sort()) + viewMode + JSON.stringify(Array.from(selectedRenderTypes).sort());
+      const currentHash = JSON.stringify(fixedAndShared) + JSON.stringify(participantsMap) + JSON.stringify(Array.from(participationTargetIds).sort((a, b) => a - b)) + JSON.stringify(Array.from(participationClosedKeys).sort()) + viewMode + JSON.stringify(Array.from(selectedRenderTypes).sort()) + JSON.stringify(invasionServers) + JSON.stringify(Array.from(hiddenInvasionSlots).sort());
       if (currentHash !== lastScheduleHash) {
         console.log('[Sync] Data changed, re-rendering schedules.');
         renderSchedules(allSchedulesCache);
@@ -1088,7 +1237,12 @@ document.addEventListener('DOMContentLoaded', () => {
         fetchSchedules();
         return true;
       } else {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (String(data.errorCode || '').startsWith('INVASION_SERVER_')) {
+          alert('등록 실패: ' + getInvasionServerErrorMessage(data, '침공 서버를 확인해 주세요.'));
+          await reloadAfterInvasionServerChange();
+          return false;
+        }
         alert('등록 실패: ' + (data.error || '알 수 없는 오류'));
         return false;
       }
@@ -1134,15 +1288,15 @@ document.addEventListener('DOMContentLoaded', () => {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({
+        body: JSON.stringify(withInvasionServer({
           type: item.type,
           region: item.region,
           boss: item.boss
-        })
+        }, item))
       });
       if (res.status === 401) return handleAuthError();
       if (res.ok) {
-        showToast(`${item.boss} 컷 확인! 다음 젠이 예약되었습니다.`);
+        showToast(`${describeBoss(item)} 컷 확인! 다음 젠이 예약되었습니다.`);
         fetchSchedules();
       } else {
         const data = await res.json();
@@ -1198,8 +1352,24 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         bossesHtml += '</div>';
 
+        // Invasion chapters pick the server the times belong to. With a single
+        // server the selector stays hidden and the request omits invasionServer.
+        let serverSelectHtml = '';
+        if (category.type === INVASION_TYPE && hasMultipleInvasionServers()) {
+          const savedSlot = Number(chapterState.invasionServer);
+          const selectedSlot = invasionServers.some(server => server.slot === savedSlot) ? savedSlot : invasionServers[0].slot;
+          serverSelectHtml = `
+            <div class="form-group invasion-server-group">
+              <label for="${chapterId}_server" style="margin-bottom: 6px;">침공 서버</label>
+              <select id="${chapterId}_server" class="invasion-server-select">
+                ${invasionServers.map(server => `<option value="${server.slot}"${server.slot === selectedSlot ? ' selected' : ''}>${escapeHtml(server.name)}</option>`).join('')}
+              </select>
+            </div>`;
+        }
+
         content.innerHTML = `
           <div class="accordion-body">
+            ${serverSelectHtml}
             <div class="form-group">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 6px; gap: 8px;">
                 <label style="margin:0; flex: 1; word-break: keep-all; line-height: 1.3;">기준 시간 (비워두면 계산 시점 자동 반영)</label>
@@ -1646,6 +1816,176 @@ document.addEventListener('DOMContentLoaded', () => {
           }
         });
       }
+
+      // --- 침공 서버 관리 (MASTER·ADMIN; checked by the enclosing if) ---
+      {
+        const serverWrapper = document.createElement('div');
+        serverWrapper.className = 'accordion-item';
+        const serverHeader = document.createElement('button');
+        serverHeader.type = 'button';
+        serverHeader.className = 'accordion-header 본섭';
+        serverHeader.innerHTML = `
+          <span>
+            <span class="tag" style="background: rgba(242, 183, 5, 0.22); color: var(--primary-color);">[관리]</span> 침공 서버
+            <span class="participation-header-count">${invasionServers.length}/${MAX_INVASION_SERVERS}개</span>
+          </span>
+          <svg class="accordion-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2">
+            <path d="M6 9l6 6 6-6" />
+          </svg>
+        `;
+        const serverContent = document.createElement('div');
+        serverContent.className = 'accordion-content';
+        const isFull = invasionServers.length >= MAX_INVASION_SERVERS;
+        serverContent.innerHTML = `
+          <div class="accordion-body invasion-server-settings">
+            <p class="invasion-server-help">
+              침공 서버는 최대 ${MAX_INVASION_SERVERS}개까지 운영할 수 있습니다. 일정과 투표는 서버 번호로 연결되어 이름을 바꿔도 기존 기록이 유지됩니다. 1번 서버는 삭제할 수 없습니다.
+            </p>
+            ${invasionServers.length === 0 ? '<p class="invasion-server-help">침공 서버 목록을 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.</p>' : ''}
+            <ul class="invasion-server-list">
+              ${invasionServers.map(server => `
+                <li class="invasion-server-item" data-slot="${server.slot}">
+                  <span class="invasion-server-slot">${server.slot}번</span>
+                  <input type="text" class="invasion-server-name-input" maxlength="20" value="${escapeHtml(server.name)}" aria-label="${server.slot}번 침공 서버 이름" />
+                  <button type="button" class="secondary-btn invasion-server-rename-btn" disabled>저장</button>
+                  ${server.slot === 1 ? '' : '<button type="button" class="invasion-server-delete-btn" aria-label="' + server.slot + '번 침공 서버 삭제">삭제</button>'}
+                </li>`).join('')}
+            </ul>
+            <div class="invasion-server-add">
+              <input type="text" class="invasion-server-add-input" maxlength="20" placeholder="${isFull ? `최대 ${MAX_INVASION_SERVERS}개까지 추가할 수 있습니다` : '새 서버 이름 (예: 빵글)'}" aria-label="추가할 침공 서버 이름"${isFull || invasionServers.length === 0 ? ' disabled' : ''} />
+              <button type="button" class="secondary-btn invasion-server-add-btn" disabled>추가</button>
+            </div>
+            <p class="invasion-server-status" role="status" aria-live="polite"></p>
+          </div>
+        `;
+        serverHeader.addEventListener('click', () => {
+          const isActive = serverHeader.classList.toggle('active');
+          serverContent.classList.toggle('open', isActive);
+        });
+        serverWrapper.append(serverHeader, serverContent);
+        formContainer.appendChild(serverWrapper);
+        if (reopenInvasionServerSettings) {
+          serverHeader.classList.add('active');
+          serverContent.classList.add('open');
+          reopenInvasionServerSettings = false;
+        }
+
+        const statusText = serverContent.querySelector('.invasion-server-status');
+        const addInput = serverContent.querySelector('.invasion-server-add-input');
+        const addButton = serverContent.querySelector('.invasion-server-add-btn');
+        const setStatus = (message, isError = false) => {
+          statusText.textContent = message;
+          statusText.classList.toggle('is-error', isError);
+        };
+        // Same rule as the API: trimmed 1~20 characters, no "|".
+        const validateName = (value) => {
+          const name = String(value || '').trim();
+          if (!name) return { error: '서버 이름을 입력해 주세요.' };
+          if (Array.from(name).length > 20) return { error: '서버 이름은 20자 이하로 입력해 주세요.' };
+          if (name.includes('|')) return { error: "서버 이름에는 '|'를 쓸 수 없습니다." };
+          return { name };
+        };
+
+        const runServerRequest = async (button, busyLabel, request) => {
+          const originalLabel = button.textContent;
+          button.disabled = true;
+          button.textContent = busyLabel;
+          try {
+            const res = await request();
+            if (res.status === 401) {
+              handleAuthError();
+              return false;
+            }
+            if (!res.ok) {
+              const data = await res.json().catch(() => ({}));
+              setStatus(getInvasionServerErrorMessage(data), true);
+              // The list changed elsewhere (deleted, or the limit reached).
+              if (['INVASION_SERVER_NOT_FOUND', 'INVASION_SERVER_LIMIT'].includes(data.errorCode)) {
+                await reloadAfterInvasionServerChange();
+              }
+              return false;
+            }
+            return true;
+          } catch (e) {
+            console.error('Invasion server request failed', e);
+            setStatus('서버 통신 오류로 처리하지 못했습니다.', true);
+            return false;
+          } finally {
+            if (button.isConnected) {
+              button.textContent = originalLabel;
+              button.disabled = false;
+            }
+          }
+        };
+
+        serverContent.querySelectorAll('.invasion-server-item').forEach(row => {
+          const slot = Number(row.dataset.slot);
+          const current = invasionServers.find(server => server.slot === slot);
+          const nameInput = row.querySelector('.invasion-server-name-input');
+          const renameButton = row.querySelector('.invasion-server-rename-btn');
+          const deleteButton = row.querySelector('.invasion-server-delete-btn');
+          const syncRenameState = () => {
+            renameButton.disabled = nameInput.value.trim() === current.name;
+          };
+          nameInput.addEventListener('input', syncRenameState);
+          nameInput.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter') return;
+            // Keep the page-wide Enter handler from recalculating schedules.
+            e.preventDefault();
+            e.stopPropagation();
+            if (!renameButton.disabled) renameButton.click();
+          });
+          renameButton.addEventListener('click', async () => {
+            const { name, error } = validateName(nameInput.value);
+            if (error) return setStatus(error, true);
+            const ok = await runServerRequest(renameButton, '저장 중…', () => fetch(`/api/v1/invasion-servers/${slot}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+              body: JSON.stringify({ name })
+            }));
+            if (!ok) return syncRenameState();
+            showToast(`${slot}번 침공 서버 이름을 '${name}'(으)로 바꿨습니다.`);
+            await reloadAfterInvasionServerChange();
+          });
+          deleteButton?.addEventListener('click', async () => {
+            const confirmed = confirm(
+              `'${current.name}' 침공 서버(${slot}번)를 삭제할까요?\n\n` +
+              '이 서버의 현재 일정은 삭제되고, 투표 기록과 참여자는 그대로 유지됩니다.'
+            );
+            if (!confirmed) return;
+            const ok = await runServerRequest(deleteButton, '삭제 중…', () => fetch(`/api/v1/invasion-servers/${slot}`, {
+              method: 'DELETE',
+              headers: { 'Authorization': `Bearer ${token}` }
+            }));
+            if (!ok) return;
+            showToast(`'${current.name}' 침공 서버를 삭제했습니다.`);
+            await reloadAfterInvasionServerChange();
+          });
+        });
+
+        const syncAddState = () => {
+          addButton.disabled = addInput.disabled || !addInput.value.trim();
+        };
+        addInput.addEventListener('input', syncAddState);
+        addInput.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (!addButton.disabled) addButton.click();
+        });
+        addButton.addEventListener('click', async () => {
+          const { name, error } = validateName(addInput.value);
+          if (error) return setStatus(error, true);
+          const ok = await runServerRequest(addButton, '추가 중…', () => fetch('/api/v1/invasion-servers', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+            body: JSON.stringify({ name })
+          }));
+          if (!ok) return syncAddState();
+          showToast(`'${name}' 침공 서버를 추가했습니다.`);
+          await reloadAfterInvasionServerChange();
+        });
+      }
     }
 
     // renderForms runs again after the 길던 setting is saved; register the
@@ -1654,7 +1994,7 @@ document.addEventListener('DOMContentLoaded', () => {
     layoutListenersBound = true;
 
     layout.addEventListener('input', (e) => {
-      if (e.target.tagName === 'INPUT') {
+      if (e.target.tagName === 'INPUT' || e.target.classList?.contains('invasion-server-select')) {
         saveInputsToStorage();
       }
     });
@@ -1776,6 +2116,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const type = form.dataset.type;
       const region = form.dataset.region;
+      const serverSelect = form.querySelector('.invasion-server-select');
+      const invasionServer = serverSelect ? Number(serverSelect.value) : null;
 
       const baseInput = form.querySelector('.base-time-input');
       baseInput.classList.remove('invalid');
@@ -1812,6 +2154,7 @@ document.addEventListener('DOMContentLoaded', () => {
               type,
               region,
               boss: bInput.dataset.bossName,
+              ...(Number.isInteger(invasionServer) && invasionServer >= 1 ? { invasionServer } : {}),
               spawnTime: spawnMs
             });
             bInput.value = '';
@@ -1856,6 +2199,10 @@ document.addEventListener('DOMContentLoaded', () => {
     ];
     document.querySelectorAll('[data-count-for]').forEach(el => {
       el.textContent = String(visible.filter(s => s.type === el.dataset.countFor).length);
+    });
+    document.querySelectorAll('[data-count-for-invasion-server]').forEach(el => {
+      const slot = Number(el.dataset.countForInvasionServer);
+      el.textContent = String(visible.filter(s => getInvasionServerSlot(s) === slot).length);
     });
   };
 
@@ -1953,6 +2300,11 @@ document.addEventListener('DOMContentLoaded', () => {
       row.dataset.spawnTime = item.spawnTime;
       row.dataset.bossName = item.boss;
       row.dataset.bossType = item.type;
+      const serverLabel = shouldShowInvasionServerLabel(item) ? getInvasionServerLabel(item) : '';
+      if (serverLabel) {
+        row.dataset.invasionServer = String(getInvasionServerSlot(item));
+        row.dataset.invasionServerName = serverLabel;
+      }
       row.style.animationDelay = `${Math.min(index * 0.03, 1)}s`;
       row.classList.add('animate-in');
 
@@ -1987,14 +2339,14 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       row.innerHTML = `
-        <div class="type-pill ${typeClass}">${isPast ? '지난보스' : item.type}</div>
+        <div class="type-pill ${typeClass}">${isPast ? '지난보스' : escapeHtml(serverLabel || item.type)}</div>
         <div class="boss-area">
           <div class="boss-name" style="display:flex; align-items:center; flex-wrap: wrap;">
             ${formatBossNameWithBreak(item.boss)}
             ${item.is_mung ? '<span style="background: #a855f7; color: var(--text-light); padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: bold; margin-left: 6px;">멍</span>' : ''}
             ${participationHtml}
           </div>
-          <div class="meta">${item.region}</div>
+          <div class="meta">${serverLabel && (isPast || viewMode === 'compact') ? `<span class="invasion-server-chip">${escapeHtml(serverLabel)}</span>` : ''}${escapeHtml(item.region)}</div>
         </div>
         <div class="time-action-group" style="grid-column: 3 / 5; display: flex; align-items: center; justify-content: flex-end; gap: 12px;">
           ${!isPast ? `<div class="row-remaining" data-spawn-time="${item.spawnTime}">${remainingStr}</div>` : ''}
@@ -2018,14 +2370,14 @@ document.addEventListener('DOMContentLoaded', () => {
       if (pBtn) {
         pBtn.addEventListener('click', async () => {
           if (pBtn.classList.contains('joined')) {
-            showParticipantModal(item.boss, participantsMap[getParticipationVoteKey(item)] || []);
+            showParticipantModal(serverLabel ? `${item.boss} (${serverLabel})` : item.boss, participantsMap[getParticipationVoteKey(item)] || []);
           } else {
             try {
-              const body = {
+              const body = withInvasionServer({
                 type: item.type,
                 region: item.region,
                 spawnTime: item.spawnTime
-              };
+              }, item);
               const characterKey = getActionCharacterKey();
               if (characterKey) body.characterKey = characterKey;
               const response = await fetch('/api/v1/participants/' + encodeURIComponent(item.boss), {
@@ -2069,16 +2421,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${token}`
               },
-              body: JSON.stringify({
+              body: JSON.stringify(withInvasionServer({
                 type: item.type,
                 region: item.region,
                 boss: item.boss,
                 currentSpawnTime: item.spawnTime
-              })
+              }, item))
             });
             if (res.status === 401) return handleAuthError();
             if (res.ok) {
-              showToast(`${item.boss} 멍 처리 완료!`);
+              showToast(`${describeBoss(item)} 멍 처리 완료!`);
               fetchSchedules();
             } else {
               const data = await res.json();
@@ -2177,15 +2529,22 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     fetchSettings();
-    fetchCustomBosses().then(() => {
+    Promise.all([fetchCustomBosses(), fetchInvasionServers()]).then(() => {
+      renderInvasionServerFilters();
       fetchSchedules().then(() => {
         if (!isDeputyAccount) renderForms();
       });
     });
 
-    // Polling every 30 seconds
-    setInterval(() => {
-      if (!isDeputyAccount || getActionCharacter()) fetchSchedules();
+    // Polling every 30 seconds. The server list is refreshed too so labels and
+    // filters follow changes made by another admin; the input forms are left
+    // alone so typing is not interrupted.
+    setInterval(async () => {
+      if (isDeputyAccount && !getActionCharacter()) return;
+      const previousServers = JSON.stringify(invasionServers);
+      await fetchInvasionServers();
+      if (JSON.stringify(invasionServers) !== previousServers) renderInvasionServerFilters();
+      fetchSchedules();
     }, 30000);
   });
 });

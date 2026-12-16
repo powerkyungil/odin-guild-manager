@@ -78,7 +78,8 @@
           if (target.status === 204) return {};
           const body = await target.json();
           if (!target.ok && body?.error && typeof body.error === 'object') {
-            return { ...body, error: body.error.message || '요청을 처리하지 못했습니다.' };
+            // Keep the machine-readable code so screens can map it to their own messages.
+            return { ...body, error: body.error.message || '요청을 처리하지 못했습니다.', errorCode: body.error.code || null };
           }
           if (String(requestUrl || '').includes('/api/v1/collection-completion-logs')) {
             return body;
