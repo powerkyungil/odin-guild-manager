@@ -107,6 +107,13 @@
     const cls = type === '본섭' ? 'main' : type === '침공' ? 'inv' : '';
     return `<span class="pill ${cls}">${escapeHtml(type || '기타')}</span>`;
   };
+  // Invasion schedules carry their server; a deleted server has no name.
+  const invasionSlot = item => (item.type === '침공' ? Number(item.invasionServer) || 1 : null);
+  const schedulePill = item => {
+    const slot = invasionSlot(item);
+    if (slot === null || (slot === 1 && (!item.invasionServerName || item.invasionServerName === '침공1'))) return typePill(item.type);
+    return `<span class="pill inv">${escapeHtml(item.invasionServerName || `침공${slot}`)}</span>`;
+  };
   const showError = (bodyId, message, retry) => {
     const body = $(bodyId);
     body.innerHTML = `<p class="hcard-empty">${escapeHtml(message)}</p><button type="button" class="hcard-retry">다시 불러오기</button>`;
@@ -163,7 +170,7 @@
     const list = upcoming.filter(item => item.spawnTime > current);
     const next = list[0];
     const body = $('nextBossBody');
-    $('nextBossType').innerHTML = next ? typePill(next.type) : '';
+    $('nextBossType').innerHTML = next ? schedulePill(next) : '';
     if (!next) {
       body.innerHTML = `
         <p class="hcard-empty">앞으로 예정된 보스가 없어요. 보스 스케줄에서 처치 시간을 입력하면 여기에 다음 보스가 나와요.</p>
@@ -195,7 +202,7 @@
       <li>
         <span class="time num">${dayPrefix(item.spawnTime)}${timeText(item.spawnTime)}</span>
         <span class="name">${escapeHtml(item.boss)}</span>
-        ${item.type === '본섭' ? '' : typePill(item.type)}
+        ${item.type === '본섭' ? '' : schedulePill(item)}
         <span class="aside">${shortDuration(item.spawnTime - current)}</span>
       </li>`).join('')}</ul>`;
   };
@@ -211,7 +218,7 @@
       .filter(item => Number.isFinite(Number(item.spawnTime)))
       .map(item => ({ ...item, spawnTime: Number(item.spawnTime) }))
       .filter(item => {
-        const key = `${item.type}|${item.region}|${item.boss}|${item.spawnTime}`;
+        const key = `${item.type}|${invasionSlot(item) ?? ''}|${item.region}|${item.boss}|${item.spawnTime}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -256,7 +263,9 @@
         const state = vote.joined ? '<span class="pill ok">참여</span>'
           : vote.isClosed ? '<span class="pill">마감</span>'
           : '<span class="pill bad">미투표</span>';
-        return `<li>${state}<span class="name">${escapeHtml(vote.boss)}</span><span class="aside num">${timeText(vote.spawnTime)}</span></li>`;
+        const server = vote.type === '침공' && vote.invasionServer && !(vote.invasionServer === 1 && (!vote.invasionServerName || vote.invasionServerName === '침공1'))
+          ? ` · ${vote.invasionServerName || `침공${vote.invasionServer}`}` : '';
+        return `<li>${state}<span class="name">${escapeHtml(vote.boss + server)}</span><span class="aside num">${timeText(vote.spawnTime)}</span></li>`;
       }).join('')}</ul>`;
   };
 

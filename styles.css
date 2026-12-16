@@ -2109,3 +2109,91 @@ h1 {
 @media (prefers-reduced-motion: reduce) {
   .filter-chip { transition: none; }
 }
+
+/* --- 침공 서버 --- */
+.invasion-server-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--inv-soft);
+  border: 1px solid rgba(255, 123, 90, 0.35);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.invasion-server-filter {
+  border-style: dashed;
+}
+
+.invasion-server-help {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.invasion-server-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.invasion-server-item,
+.invasion-server-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.invasion-server-slot {
+  flex-shrink: 0;
+  min-width: 32px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.invasion-server-item input,
+.invasion-server-add input {
+  flex: 1;
+  min-width: 0;
+}
+
+.invasion-server-item .secondary-btn,
+.invasion-server-add .secondary-btn {
+  width: auto;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 8px 12px;
+}
+
+.invasion-server-delete-btn {
+  flex-shrink: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(var(--danger-rgb), 0.45);
+  background: transparent;
+  color: var(--danger);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.invasion-server-status {
+  min-height: 1em;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.invasion-server-status.is-error {
+  color: var(--danger);
+}
+
+.invasion-server-group select {
+  width: 100%;
+}
